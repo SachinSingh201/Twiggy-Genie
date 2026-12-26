@@ -54,6 +54,26 @@ def _cart_hash(restaurant_id: str, items: list[tuple[str, int, int]], total_amou
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
+def compute_user_cart_hash(db: Session, user: User) -> str | None:
+    """Return canonical cart hash for the user's current cart, or None if empty."""
+    cart = (
+        db.query(Cart)
+        .options(joinedload(Cart.items).joinedload(CartItem.dish))
+        .filter(Cart.user_id == user.id)
+        .first()
+    )
+    if cart is None or not cart.items or not cart.restaurant_id:
+        return None
+    items = sorted(cart.items, key=lambda x: x.dish_id)
+    subtotal = sum(ci.dish.price * ci.quantity for ci in items)
+    _, _, total_amount = calculate_pricing(subtotal)
+    return _cart_hash(
+        cart.restaurant_id,
+        [(ci.dish_id, ci.quantity, ci.dish.price) for ci in items],
+        total_amount,
+    )
+
+
 def _get_or_create_cart(db: Session, user: User) -> Cart:
     cart = (
         db.query(Cart)

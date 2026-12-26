@@ -1,3 +1,10 @@
+FROM node:20-alpine AS frontend-build
+WORKDIR /frontend
+COPY frontend/package.json ./
+RUN npm install
+COPY frontend/ ./
+RUN npm run build
+
 FROM python:3.11-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -13,6 +20,7 @@ COPY alembic.ini pyproject.toml ./
 COPY alembic ./alembic
 COPY data ./data
 COPY backend ./backend
+COPY --from=frontend-build /frontend/dist ./frontend/dist
 
 EXPOSE 8000
 

@@ -137,6 +137,21 @@ def logout(
     return {"ok": True}
 
 
+@router.get("/auth/session", response_model=AuthResponse)
+def get_web_session(
+    db: Session = Depends(get_db),
+    session_cookie: str | None = Cookie(default=None, alias=SESSION_COOKIE_NAME),
+) -> AuthResponse:
+    """Restore user profile and session-bound CSRF token on page reload."""
+    if not session_cookie:
+        raise HTTPException(
+            status_code=401,
+            detail={"code": "UNAUTHENTICATED", "message": "No active web session."},
+        )
+    user, web_session = auth_service.authenticate_web_session(db, session_cookie)
+    return AuthResponse(user=_user_to_out(user), csrf_token=web_session.csrf_token)
+
+
 @router.get("/profile", response_model=UserProfileOut)
 def get_profile(current_user: User = Depends(get_current_user)) -> UserProfileOut:
     return _user_to_out(current_user)
