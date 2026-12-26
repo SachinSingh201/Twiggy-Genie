@@ -1,11 +1,38 @@
+# Environments and secrets
+.env
+.env.*
+!.env.example
+
+# Python virtualenvs & caches
 .venv/
+venv/
 __pycache__/
 *.py[cod]
-*.db
-*.sqlite3
-.env
+*$py.class
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Databases & local runtime artifacts
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+logs/
+*.log
+
+# Frontend dependencies & build output (built in CI / Dockerfile)
 frontend/node_modules/
 frontend/dist/
+
+# Eval raw traces (large local run logs; summary stays in evals/latest_summary.json)
 evals/traces/
-logs/
+
+# Local brief / OS / IDE files not required for submission
+BRIEF.md
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
