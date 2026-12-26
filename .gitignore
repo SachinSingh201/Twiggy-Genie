@@ -36,3 +36,5 @@ Thumbs.db
 .vscode/
 .idea/
 *.swp
+.neon
+node_modules/
