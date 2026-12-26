@@ -26,7 +26,7 @@ class Settings(BaseSettings):
     auth_rate_limit_per_min: int = 30
 
     llm_provider: str = "gemini"
-    llm_model: str = "gemini-2.5-flash"
+    llm_model: str = "gemini-3.5-flash-lite"
     gemini_api_key: str = ""
     groq_api_key: str = ""
 

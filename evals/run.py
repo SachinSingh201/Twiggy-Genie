@@ -32,10 +32,10 @@ from evals.scorer import IntentEvalResult, score_intent_from_db
 
 # Approximate per-1M token USD pricing for cost reporting
 COST_PER_M_TOKENS: dict[str, tuple[float, float]] = {
-    "gemini-2.5-flash": (0.15, 0.60),
-    "gemini-2.0-flash": (0.10, 0.40),
-    "llama-3.3-70b-versatile": (0.59, 0.79),
-    "llama-3.1-8b-instant": (0.05, 0.08),
+    "gemini-3.5-flash-lite": (0.10, 0.40),
+    "gemini-3.5-flash": (0.15, 0.60),
+    "qwen/qwen3.8-27b": (0.20, 0.60),
+    "openai/gpt-oss-120b": (0.15, 0.60),
 }
 
 
@@ -71,6 +71,8 @@ def _consume_sse(resp: httpx.Response) -> dict:
                     text = payload.get("text", text)
                     tool_calls = payload.get("tool_calls", tool_calls)
                     usage = payload.get("usage", usage)
+                elif event_name == "tool_result":
+                    tool_calls.append(payload)
                 elif event_name == "error":
                     error_msg = payload.get("message", str(payload))
                 elif event_name == "token":
@@ -181,7 +183,8 @@ def run_evals(base_url: str | None, limit: int, delay_s: float) -> int:
                 print(
                     f"[{idx}/{len(intents)}] Intent #{res.intent_id} {status} | "
                     f"tools={res.tool_calls_count} | {res.latency_ms:.0f}ms | "
-                    f"violations={res.constraint_violations}"
+                    f"violations={res.constraint_violations}",
+                    flush=True,
                 )
                 if delay_s > 0 and idx < len(intents):
                     time.sleep(delay_s)

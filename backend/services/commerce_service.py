@@ -174,7 +174,7 @@ def search_restaurants(
         q = q.filter(Restaurant.rating >= min_rating)
 
     restaurants = q.options(joinedload(Restaurant.dishes)).all()
-    q_text = query.strip().lower() if query else None
+    q_tokens = q_text.split() if (q_text := (query.strip().lower() if query else None)) else []
 
     matches: list[dict] = []
     for rest in restaurants:
@@ -183,7 +183,8 @@ def search_restaurants(
             continue
 
         dist_km, travel_min = calculate_travel_minutes(user.lat, user.lng, rest.lat, rest.lng)
-        rest_name_hit = bool(q_text and q_text in rest.name.lower())
+        rest_hay = f"{rest.name} {rest.cuisine}".lower()
+        rest_name_hit = bool(q_tokens and all(tok in rest_hay for tok in q_tokens))
 
         matching_dishes: list[Dish] = []
         for dish in rest.dishes:
@@ -200,8 +201,10 @@ def search_restaurants(
                 continue
             if max_eta is not None and (dish.prep_minutes + travel_min) > max_eta:
                 continue
-            if q_text and not rest_name_hit and q_text not in dish.name.lower() and q_text not in rest.cuisine.lower():
-                continue
+            if q_tokens and not rest_name_hit:
+                dish_hay = f"{dish.name} {rest.name} {rest.cuisine}".lower()
+                if not all(tok in dish_hay for tok in q_tokens):
+                    continue
             matching_dishes.append(dish)
 
         if not matching_dishes:
@@ -269,7 +272,7 @@ def get_menu(
     dist_km, travel_min = calculate_travel_minutes(user.lat, user.lng, rest.lat, rest.lng)
     dishes = db.query(Dish).filter(Dish.restaurant_id == rest.id).order_by(Dish.id).all()
 
-    q_text = query.strip().lower() if query else None
+    q_tokens = query.strip().lower().split() if query and query.strip() else []
     filtered: list[dict] = []
     safe_count = 0
     safe_prices: list[int] = []
@@ -290,7 +293,7 @@ def get_menu(
             continue
         if max_spice is not None and dish.spice_level > max_spice:
             continue
-        if q_text and q_text not in dish.name.lower():
+        if q_tokens and not all(tok in dish.name.lower() for tok in q_tokens):
             continue
 
         filtered.append(

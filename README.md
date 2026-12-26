@@ -91,7 +91,13 @@ python evals/run.py --limit 40 --delay 1.0
 python evals/run.py --base-url https://your-app.onrender.com --limit 25
 ```
 
-> **Eval Status**: `evals/run.py` and the DB-state scorer (`evals/scorer.py`) are implemented and verified by `tests/test_phase6_evals.py`. Live LLM eval numbers await configuring `GEMINI_API_KEY` or `GROQ_API_KEY` in `.env`.
+> **Live Eval Results (`gemini-3.5-flash-lite`, scored strictly from DB state)**:
+>
+> | Run | Intents | Passed | Constraint Violations | Avg Tool Calls | Avg Latency | Cost (USD) | Notes |
+> |---|---:|---:|---:|---:|---:|---:|---|
+> | **Baseline (Before)** (`eval_20261226T104631Z`) | 40 | 0 (0.0%) | 0 | 0.00 | 2,728.8 ms | \$0.0000 | Every multi-turn tool call failed on Step 2 (`ClientError`: Gemini Developer API requires `role="user"` for `function_response`, not `role="tool"`). |
+> | **Intermediate** (`eval_20261226T105157Z`, `--delay 1.5`) | 40 | 15 (37.5%) | **1** | 1.85 | 5,244.6 ms | \$0.0174 | Fixed `role="user"`. Revealed 2 real issues: Intent #1 picked a ₹272 dish whose preview total with ₹15 fee + ₹14 GST was **₹301 > ₹300** (`MAX_TOTAL_EXCEEDED`), and 24 intents hit free-tier 15 RPM rate limits. |
+> | **After Fixes** (`eval_20261226T111139Z`, `--delay 7.5`) | 25 | **20 (80.0%)** | **0** | 3.04 | 12,603.3 ms | \$0.0248 | Added fee+GST cap awareness, Ask-vs-Act clarification prompt, and token-based search matching. Intent #1 (`PASS`, 4 tools) and Intent #4 (`PASS`, 0 tools) both fixed; 0 constraint violations across all 25 intents. Remaining 5 failures: 4 transient Gemini network `TimeoutError`/`ConnectError` (#12–#15) and 1 honest catalog gap (#5 Pune has 0 biryani dishes in `data/dishes.json`; Genie offered `Kadai Paneer` / `Paneer Butter Masala` instead). |
 
 ---
 
@@ -123,6 +129,6 @@ python evals/run.py --base-url https://your-app.onrender.com --limit 25
 | M3 Streamable HTTP `/mcp`, 8 typed tools, atomic single-use `confirmation_id` | `backend/mcp_server.py`, `backend/services/commerce_service.py` | `tests/test_phase3_mcp.py` (2 passed) + MCP Inspector CLI |
 | M4 Genie SSE agent, tool trace, live cart UI, earlier-turn approval gate | `backend/services/genie_service.py`, `backend/routers/chat.py`, `frontend/` | `tests/test_phase5_genie.py` (5 passed) + Vite build |
 | M5 Fail-closed diet/allergens, >₹2,000 2-step state, injection isolation, CORS/Origin | `backend/services/safety.py`, `backend/mcp_server.py`, `backend/services/genie_service.py` | `tests/test_phase2_safety.py` (6 passed) |
-| M6 DB-state eval harness (`evals/run.py`) | `evals/run.py`, `evals/scorer.py` | `tests/test_phase6_evals.py` (2 passed); **Live LLM run pending API key** |
+| M6 DB-state eval harness (`evals/run.py`) | `evals/run.py`, `evals/scorer.py` | `tests/test_phase6_evals.py` (2 passed) + live 25-intent run (**20/25 passed, 0 constraint violations**) |
 | CI & Deployment artifacts | `.github/workflows/ci.yml`, `Dockerfile`, `render.yaml`, `docker-compose.yml` | Local `backend.entrypoint` + `verify_live_mcp.py` passed; **Cloud deploy pending Neon/Render setup** |
 | G1–G3 / Bonus (live order push in chat, "your usual", Hinglish, voice) | — | **Incomplete (Phase 8 optional)** |

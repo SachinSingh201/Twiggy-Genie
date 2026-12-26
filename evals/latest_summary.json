@@ -1,0 +1,15 @@
+{
+  "timestamp_utc": "20261226T111139Z",
+  "provider": "gemini",
+  "model": "gemini-3.5-flash-lite",
+  "total_intents": 25,
+  "passed": 20,
+  "task_success_rate": 0.8,
+  "constraint_violations": 0,
+  "avg_tool_calls": 3.04,
+  "avg_latency_ms": 12603.3,
+  "total_input_tokens": 235466,
+  "total_output_tokens": 3078,
+  "estimated_cost_usd": 0.024778,
+  "trace_file": "evals\\traces\\eval_20261226T111139Z.jsonl"
+}
