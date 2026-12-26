@@ -12,6 +12,8 @@ from backend.seed import seed_database
 
 def main() -> None:
     settings = get_settings()
+    if settings.cookie_secure and settings.secret_key.startswith("dev-only"):
+        print("WARNING: COOKIE_SECURE=true with default dev SECRET_KEY; set a strong SECRET_KEY in production.")
     alembic_cfg = Config(str(PROJECT_ROOT / "alembic.ini"))
     alembic_cfg.set_main_option("sqlalchemy.url", settings.database_url)
     command.upgrade(alembic_cfg, "head")
