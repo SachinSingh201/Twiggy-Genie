@@ -2,7 +2,8 @@
 
 Safe, multi-city AI food ordering platform built with **FastAPI**, **PostgreSQL**, the **official MCP Python SDK (Streamable HTTP)**, **React + Vite**, and a hand-written **Genie** tool-calling agent (Gemini or Groq).
 
-- **Live Deployment**: _Pending your Render/Neon deployment URL (see [Deploy](#deploy) below)._
+- **Live App**: https://twiggy-genie-k4h4.onrender.com
+- **Live MCP Endpoint**: `https://twiggy-genie-k4h4.onrender.com/mcp`
 - **Architecture & Guardrails**: See [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ---
@@ -11,8 +12,8 @@ Safe, multi-city AI food ordering platform built with **FastAPI**, **PostgreSQL*
 
 ### 1. Environment Setup
 ```bash
-git clone <your-public-repo-url>
-cd twiggy-genie
+git clone https://github.com/SachinSingh201/Twiggy-Genie.git
+cd Twiggy-Genie
 cp .env.example .env
 # Edit .env: set DATABASE_URL, SECRET_KEY, COOKIE_SECURE=false (for local HTTP),
 # and GEMINI_API_KEY or GROQ_API_KEY.
@@ -141,7 +142,7 @@ python evals/run.py --base-url https://your-app.onrender.com --limit 25
 | G2 "Your usual" preference memory | `backend/services/commerce_service.py`, `backend/services/genie_service.py` | `tests/test_phase8_bonus.py` |
 | G3 Live order tracking SSE stream | `backend/routers/commerce.py` (`/api/orders/{id}/stream`), `frontend/src/App.jsx` | `tests/test_phase8_bonus.py` |
 | Bonus: Hinglish + Voice ordering (Web Speech API) | `backend/services/genie_service.py`, `frontend/src/App.jsx` | `tests/test_phase8_bonus.py` + Vite build |
-| CI & Deployment artifacts | `.github/workflows/ci.yml`, `Dockerfile`, `render.yaml`, `docker-compose.yml` | Local `backend.entrypoint` + `verify_live_mcp.py` passed; **Cloud deploy pending Neon/Render setup** |
+| CI & Deployment artifacts | `.github/workflows/ci.yml`, `Dockerfile`, `render.yaml`, `docker-compose.yml` | **Live on Render + Neon Postgres**: `https://twiggy-genie-k4h4.onrender.com` (`verify_live_mcp.py`, SPA, and live Genie SSE passed) |
 
 ---
 
