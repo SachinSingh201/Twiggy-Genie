@@ -30,15 +30,33 @@ class Settings(BaseSettings):
     gemini_api_key: str = ""
     groq_api_key: str = ""
 
+    @field_validator("secret_key", "gemini_api_key", "groq_api_key", mode="before")
+    @classmethod
+    def strip_surrounding_quotes(cls, v: str) -> str:
+        if isinstance(v, str):
+            s = v.strip()
+            if len(s) >= 2 and s[0] == s[-1] and s[0] in ('"', "'"):
+                return s[1:-1].strip()
+            return s
+        return v
+
     @field_validator("database_url", mode="before")
     @classmethod
     def normalize_postgres_driver(cls, v: str) -> str:
-        """Ensure Neon/Render postgres:// or postgresql:// URLs use psycopg v3."""
+        """Sanitize pasted quotes/prefixes and ensure Postgres URLs use psycopg v3."""
         if isinstance(v, str):
-            if v.startswith("postgres://"):
-                return "postgresql+psycopg://" + v[len("postgres://") :]
-            if v.startswith("postgresql://"):
-                return "postgresql+psycopg://" + v[len("postgresql://") :]
+            s = v.strip()
+            if s.startswith("DATABASE_URL="):
+                s = s[len("DATABASE_URL=") :].strip()
+            if s.startswith("psql "):
+                s = s[len("psql ") :].strip()
+            if len(s) >= 2 and s[0] == s[-1] and s[0] in ('"', "'"):
+                s = s[1:-1].strip()
+            if s.startswith("postgres://"):
+                return "postgresql+psycopg://" + s[len("postgres://") :]
+            if s.startswith("postgresql://"):
+                return "postgresql+psycopg://" + s[len("postgresql://") :]
+            return s
         return v
 
     def cors_origin_list(self) -> list[str]:

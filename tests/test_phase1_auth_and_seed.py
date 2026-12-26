@@ -4,7 +4,7 @@ from datetime import timedelta
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
-from backend.config import get_settings
+from backend.config import Settings, get_settings
 from backend.models import ApiToken, Dish, Restaurant, User, utcnow
 from backend.security import hash_token, rate_limiter
 from backend.seed import seed_database
@@ -242,3 +242,11 @@ def test_eval_token_contract_validation_and_rate_limit(client: TestClient) -> No
             hit_429 = True
             break
     assert hit_429 is True
+
+
+def test_database_url_strips_quotes_and_normalizes_driver() -> None:
+    s1 = Settings(database_url='"postgresql://user:p%40ss@ep-test.neon.tech/neondb?sslmode=require"')
+    assert s1.database_url == "postgresql+psycopg://user:p%40ss@ep-test.neon.tech/neondb?sslmode=require"
+
+    s2 = Settings(database_url="  'postgres://user:pass@host/db'  ")
+    assert s2.database_url == "postgresql+psycopg://user:pass@host/db"
