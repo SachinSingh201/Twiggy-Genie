@@ -322,3 +322,16 @@ async def test_retry_filter_internal_error_masking_and_chat_rate_limit(
         json={"message": "hi"},
     )
     assert r_limited.status_code == 429
+
+    # 4. Shared global chat rate limit blocks a second user even with fresh per-user quota
+    from backend.security import rate_limiter
+    rate_limiter.reset()
+    monkeypatch.setattr(get_settings(), "chat_rate_limit_per_min", 100)
+    token_b, _ = _new_eval_user(client, db_session)
+    for idx in range(30):
+        tok = token if idx % 2 == 0 else token_b
+        r_ok = client.post("/api/chat", headers={"Authorization": f"Bearer {tok}"}, json={"message": "hi"})
+        assert r_ok.status_code == 200
+    r_global = client.post("/api/chat", headers={"Authorization": f"Bearer {token_b}"}, json={"message": "hi"})
+    assert r_global.status_code == 429
+    assert r_global.json()["detail"]["message"] == "Busy, try again in a minute."

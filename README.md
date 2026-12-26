@@ -84,7 +84,7 @@ python scripts/verify_live_mcp.py http://127.0.0.1:8000
 
 ## Tests & Evals
 
-### Automated Test Suite (23 tests)
+### Automated Test Suite (29 tests)
 ```bash
 python -m pytest -v
 ```
@@ -96,7 +96,7 @@ Requires `GEMINI_API_KEY` or `GROQ_API_KEY` in `.env`. Runs intents from `data/i
 ```bash
 python evals/run.py --limit 40 --delay 1.0
 # Or against a deployed server:
-python evals/run.py --base-url https://your-app.onrender.com --limit 25
+python evals/run.py --base-url https://twiggy-genie-k4h4.onrender.com --limit 25
 ```
 
 > **Live Eval Results (`gemini-3.5-flash-lite`, scored strictly from DB state)**:
@@ -105,7 +105,8 @@ python evals/run.py --base-url https://your-app.onrender.com --limit 25
 > |---|---:|---:|---:|---:|---:|---:|---|
 > | **Baseline (Before)** (`eval_20261226T104631Z`) | 40 | 0 (0.0%) | 0 | 0.00 | 2,728.8 ms | \$0.0000 | Every multi-turn tool call failed on Step 2 (`ClientError`: Gemini Developer API requires `role="user"` for `function_response`, not `role="tool"`). |
 > | **Intermediate** (`eval_20261226T105157Z`, `--delay 1.5`) | 40 | 15 (37.5%) | **1** | 1.85 | 5,244.6 ms | \$0.0174 | Fixed `role="user"`. Revealed 2 real issues: Intent #1 picked a ₹272 dish whose preview total with ₹15 fee + ₹14 GST was **₹301 > ₹300** (`MAX_TOTAL_EXCEEDED`), and 24 intents hit free-tier 15 RPM rate limits. |
-> | **After Fixes** (`eval_20261226T111139Z`, `--delay 7.5`) | 25 | **20 (80.0%)** | **0** | 3.04 | 12,603.3 ms | \$0.0248 | Added fee+GST cap awareness, Ask-vs-Act clarification prompt, and token-based search matching. Intent #1 (`PASS`, 4 tools) and Intent #4 (`PASS`, 0 tools) both fixed; 0 constraint violations across all 25 intents. Remaining 5 failures: 4 transient Gemini network `TimeoutError`/`ConnectError` (#12–#15) and 1 honest catalog gap (#5 Pune has 0 biryani dishes in `data/dishes.json`; Genie offered `Kadai Paneer` / `Paneer Butter Masala` instead). |
+> | **After Fixes (Pre-hardening)** (`eval_20261226T111139Z`, `--delay 7.5`) | 25 | 20 (80.0%) | 0 | 3.04 | 12,603.3 ms | \$0.0248 | Added fee+GST cap awareness, Ask-vs-Act clarification prompt, and token-based search matching (`Intent #1` and `Intent #4` fixed). |
+> | **Latest Post-Hardening Run** ([`eval_20261226T122526Z.jsonl`](evals/traces/eval_20261226T122526Z.jsonl), `--delay 7.5`) | 25 | **16 (64.0%)** | **0** | 2.92 | **9,516.6 ms** | \$0.0204 | Re-run after `fullmatch` approval regex, SQL dish pre-filtering, cached LLM client, and cross-turn context IDs (avg latency dropped 24% from 12.6s → 9.5s; **0 constraint violations**). Of the 9 failures, 7 (`#7`, `#20–#25`) hit Gemini free-tier rate limits (`15 RPM` / quota), and 2 (`#5` Pune, `#15` Delhi) were genuine catalog gaps where 0 biryani dishes exist in `data/dishes.json` (Genie refused cleanly and offered Paneer/Chicken alternatives). **16/18 (88.9%)** of non-rate-limited intents passed. |
 
 ---
 
@@ -122,24 +123,24 @@ python evals/run.py --base-url https://your-app.onrender.com --limit 25
 ---
 
 ## Known Limits
-- External MCP clients manage their own conversation UI; server-side turn approval checks (`_check_place_order_gate`) apply to Genie (`/api/chat`), while external clients rely on `preview_order` → `confirmation_id` → `place_order` and the >₹2,000 server challenge.
+- External MCP clients manage their own conversation UI: server-side human-turn approval checks (`_check_place_order_gate`) apply to Genie (`/api/chat`), while external clients rely on `preview_order` → `confirmation_id` → `place_order` and the >₹2,000 server challenge. **An external MCP client can make the second ₹2,000+ `place_order` call immediately without asking the user**, because the server cannot observe or enforce human chat turns inside third-party clients.
 - Rate limiting (`SlidingWindowRateLimiter`) is in-memory per worker process.
 - Order status progression uses deterministic timestamp offsets (`+15s`, `+60s`, `+eta/2`, `+eta`) rather than an external courier webhook.
 
 ---
 
-## Requirement-to-Proof Checklist
+## Requirement-to-Proof Checklist (29 Tests)
 
 | Requirement | Implementation | Verification / Status |
 |---|---|---|
-| M1 Auth, Argon2, HttpOnly/CSRF, hashed MCP tokens, `/api/eval/token` | `backend/security.py`, `backend/services/auth_service.py`, `backend/routers/auth.py` | `tests/test_phase1_auth_and_seed.py` (4 passed) |
+| M1 Auth, Argon2, HttpOnly/CSRF, hashed MCP tokens, `/api/eval/token` | `backend/security.py`, `backend/services/auth_service.py`, `backend/routers/auth.py` | `tests/test_phase1_auth_and_seed.py` (5 passed) |
 | M2 Idempotent seed (120 / 3,000), filters, ETA, IST open hours, cart, lifecycle | `backend/seed.py`, `backend/services/commerce_service.py`, `backend/routers/commerce.py` | `tests/test_phase2_commerce.py` (4 passed) |
 | M3 Streamable HTTP `/mcp`, 8 typed tools, atomic single-use `confirmation_id` | `backend/mcp_server.py`, `backend/services/commerce_service.py` | `tests/test_phase3_mcp.py` (2 passed) + MCP Inspector CLI |
-| M4 Genie SSE agent, tool trace, live cart UI, earlier-turn approval gate | `backend/services/genie_service.py`, `backend/routers/chat.py`, `frontend/` | `tests/test_phase5_genie.py` (5 passed) + Vite build |
+| M4 Genie SSE agent, tool trace, live cart UI, earlier-turn approval gate | `backend/services/genie_service.py`, `backend/routers/chat.py`, `frontend/` | `tests/test_phase5_genie.py` (6 passed) + Vite build |
 | M5 Fail-closed diet/allergens, >₹2,000 2-step state, injection isolation, CORS/Origin | `backend/services/safety.py`, `backend/mcp_server.py`, `backend/services/genie_service.py` | `tests/test_phase2_safety.py` (6 passed) |
-| M6 DB-state eval harness (`evals/run.py`) | `evals/run.py`, `evals/scorer.py` | `tests/test_phase6_evals.py` (2 passed) + live 25-intent run (**20/25 passed, 0 constraint violations**) |
+| M6 DB-state eval harness (`evals/run.py`) | `evals/run.py`, `evals/scorer.py` | `tests/test_phase6_evals.py` (2 passed) + committed trace [`eval_20261226T122526Z.jsonl`](evals/traces/eval_20261226T122526Z.jsonl) (**16/25 passed, 0 constraint violations**) |
 | G1 Streaming SSE chat & tool trace | `backend/routers/chat.py`, `frontend/src/App.jsx` | Verified in `tests/test_phase5_genie.py` & Vite build |
-| G2 "Your usual" preference memory | `backend/services/commerce_service.py`, `backend/services/genie_service.py` | `tests/test_phase8_bonus.py` |
+| G2 "Your usual" preference memory | `backend/services/commerce_service.py`, `backend/services/genie_service.py` | `tests/test_phase8_bonus.py` (4 passed total in file) |
 | G3 Live order tracking SSE stream | `backend/routers/commerce.py` (`/api/orders/{id}/stream`), `frontend/src/App.jsx` | `tests/test_phase8_bonus.py` |
 | Bonus: Hinglish + Voice ordering (Web Speech API) | `backend/services/genie_service.py`, `frontend/src/App.jsx` | `tests/test_phase8_bonus.py` + Vite build |
 | CI & Deployment artifacts | `.github/workflows/ci.yml`, `Dockerfile`, `render.yaml`, `docker-compose.yml` | **Live on Render + Neon Postgres**: `https://twiggy-genie-k4h4.onrender.com` (`verify_live_mcp.py`, SPA, and live Genie SSE passed) |

@@ -28,6 +28,11 @@ async def chat_stream(
             status_code=429,
             detail={"code": "RATE_LIMITED", "message": "Chat rate limit reached. Please wait a minute."},
         )
+    if not rate_limiter.allow("chat:global", limit=30, window_seconds=60):
+        raise HTTPException(
+            status_code=429,
+            detail={"code": "RATE_LIMITED", "message": "Busy, try again in a minute."},
+        )
 
     async def event_generator():
         async for chunk in run_genie_turn_stream(

@@ -92,7 +92,7 @@ All monetary values (`price`, `subtotal`, `delivery_fee`, `taxes`, `total_amount
 ## 6. Known Trade-Offs & Honest Limits
 
 1. **External MCP Clients Control Their Own Chat Loop**:
-   When an external assistant (Claude Desktop, Cursor, MCP Inspector) connects to `/mcp`, the server enforces `preview_order` → `confirmation_id` → `place_order` (and two-step server state above ₹2,000), **but** the server cannot cryptographically prove a human typed `"yes"` inside a third-party client's chat UI—that guarantee holds only inside Genie's own `/api/chat` loop.
+   When an external assistant (Claude Desktop, Cursor, MCP Inspector) connects to `/mcp`, the server enforces `preview_order` → `confirmation_id` → `place_order` (and two-step server state above ₹2,000), **but** the server cannot cryptographically prove a human typed `"yes"` inside a third-party client's chat UI—and an external MCP client can make the second ₹2,000+ `place_order` call immediately without asking the user. Human turn-by-turn approval guarantees hold only inside Genie's own `/api/chat` loop.
 2. **In-Memory Rate Limiter**:
    `SlidingWindowRateLimiter` (`backend/security.py`) is process-local. Multi-replica deployments would need Redis-backed rate limiting.
 3. **Order Lifecycle Simulation**:

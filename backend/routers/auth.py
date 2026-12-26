@@ -56,10 +56,25 @@ def _set_session_cookie(response: Response, raw_session: str) -> None:
     )
 
 
+import ipaddress
+
+def _is_trusted_proxy_ip(host: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(host)
+        return ip.is_private or ip.is_loopback
+    except ValueError:
+        return False
+
+
 def _client_ip(request: Request) -> str:
-    # Rely on Uvicorn's proxy_headers resolution (request.client.host) instead of
-    # trusting client-supplied leftmost X-Forwarded-For entries, which are spoofable.
-    return request.client.host if request.client else "unknown"
+    peer = request.client.host if request.client else "unknown"
+    # Only read X-Forwarded-For when the direct TCP peer is a trusted private/loopback proxy,
+    # and take the rightmost IP appended by the proxy (clients can only spoof leftmost entries).
+    if _is_trusted_proxy_ip(peer):
+        forwarded = request.headers.get("x-forwarded-for")
+        if forwarded:
+            return forwarded.split(",")[-1].strip()
+    return peer
 
 
 def _enforce_rate_limit(request: Request, bucket: str, limit: int) -> None:
