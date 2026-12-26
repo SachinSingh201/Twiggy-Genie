@@ -4,6 +4,7 @@ import contextvars
 import json
 from urllib.parse import urlparse
 
+import anyio
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
@@ -260,11 +261,15 @@ class ProtectedMCPApp:
             return
 
         raw_token = auth_header[7:].strip()
-        SessionLocal = get_session_factory()
-        try:
+
+        def _verify_token_sync() -> str:
+            SessionLocal = get_session_factory()
             with SessionLocal() as db:
                 user = auth_service.authenticate_bearer_token(db, raw_token)
-                user_id = user.id
+                return user.id
+
+        try:
+            user_id = await anyio.to_thread.run_sync(_verify_token_sync)
         except ServiceError as exc:
             resp = JSONResponse(
                 {"detail": {"code": exc.code, "message": exc.message}},

@@ -3,9 +3,19 @@
 import hashlib
 import json
 import math
+import threading
+from collections import defaultdict
 from datetime import datetime, timedelta
 from sqlalchemy import update
 from sqlalchemy.orm import Session, joinedload
+
+_sqlite_checkout_locks: dict[str, threading.Lock] = defaultdict(threading.Lock)
+_sqlite_locks_guard = threading.Lock()
+
+
+def _get_sqlite_user_lock(user_id: str) -> threading.Lock:
+    with _sqlite_locks_guard:
+        return _sqlite_checkout_locks[user_id]
 
 from backend.constants import (
     CANCELLABLE_STATUSES,
@@ -172,32 +182,53 @@ def search_restaurants(
         q = q.filter(Restaurant.cuisine.ilike(f"%{cuisine.strip()}%"))
     if min_rating is not None:
         q = q.filter(Restaurant.rating >= min_rating)
+    if open_only:
+        q = q.filter(Restaurant.is_open.is_(True))
 
-    restaurants = q.options(joinedload(Restaurant.dishes)).all()
-    q_tokens = q_text.split() if (q_text := (query.strip().lower() if query else None)) else []
-
-    matches: list[dict] = []
+    restaurants = q.all()
+    candidate_rests: list[tuple[Restaurant, bool, float, int]] = []
     for rest in restaurants:
         open_now, _ = is_restaurant_open(rest, as_of=as_of)
         if open_only and not open_now:
             continue
-
         dist_km, travel_min = calculate_travel_minutes(user.lat, user.lng, rest.lat, rest.lng)
+        candidate_rests.append((rest, open_now, dist_km, travel_min))
+
+    if not candidate_rests:
+        return {"items": [], "total": 0, "page": page, "page_size": page_size}
+
+    rest_ids = [r.id for r, _, _, _ in candidate_rests]
+    dish_q = db.query(Dish).filter(Dish.restaurant_id.in_(rest_ids))
+    if user.diet == "veg":
+        dish_q = dish_q.filter(Dish.veg_type == "veg")
+    elif user.diet == "jain":
+        dish_q = dish_q.filter(Dish.veg_type == "veg", Dish.jain_friendly.is_(True))
+    elif user.diet == "eggetarian":
+        dish_q = dish_q.filter(Dish.veg_type.in_(("veg", "egg")))
+    if veg_only:
+        dish_q = dish_q.filter(Dish.veg_type == "veg")
+    if max_price is not None:
+        dish_q = dish_q.filter(Dish.price <= max_price)
+    if min_spice is not None:
+        dish_q = dish_q.filter(Dish.spice_level >= min_spice)
+    if max_spice is not None:
+        dish_q = dish_q.filter(Dish.spice_level <= max_spice)
+
+    dishes_by_rest: dict[str, list[Dish]] = defaultdict(list)
+    for d in dish_q.all():
+        dishes_by_rest[d.restaurant_id].append(d)
+
+    q_tokens = q_text.split() if (q_text := (query.strip().lower() if query else None)) else []
+
+    matches: list[dict] = []
+    for rest, open_now, dist_km, travel_min in candidate_rests:
         rest_hay = f"{rest.name} {rest.cuisine}".lower()
         rest_name_hit = bool(q_tokens and all(tok in rest_hay for tok in q_tokens))
 
         matching_dishes: list[Dish] = []
-        for dish in rest.dishes:
+        for dish in dishes_by_rest.get(rest.id, []):
             safe_ok, _, _ = evaluate_dish_safety(dish, user)
             if not safe_ok:
-                continue
-            if veg_only and dish.veg_type != "veg":
-                continue
-            if max_price is not None and dish.price > max_price:
-                continue
-            if min_spice is not None and dish.spice_level < min_spice:
-                continue
-            if max_spice is not None and dish.spice_level > max_spice:
                 continue
             if max_eta is not None and (dish.prep_minutes + travel_min) > max_eta:
                 continue
@@ -431,6 +462,7 @@ def add_to_cart(
     cart.updated_at = utcnow()
     db.commit()
     db.refresh(cart)
+    db.expire(cart, ["items"])
     return _serialize_cart(db, cart, user, as_of=as_of)
 
 
@@ -548,6 +580,25 @@ def place_order(
     if not confirmation_id or not confirmation_id.strip():
         raise ServiceError("INVALID_CONFIRMATION", "confirmation_id is required.", 400)
 
+    is_sqlite = bool(db.bind and db.bind.dialect.name == "sqlite")
+    if is_sqlite:
+        with _get_sqlite_user_lock(user.id):
+            return _place_order_locked(
+                db, user, confirmation_id, high_value_confirmed=high_value_confirmed, as_of=as_of
+            )
+    return _place_order_locked(
+        db, user, confirmation_id, high_value_confirmed=high_value_confirmed, as_of=as_of
+    )
+
+
+def _place_order_locked(
+    db: Session,
+    user: User,
+    confirmation_id: str,
+    *,
+    high_value_confirmed: bool = False,
+    as_of: datetime | None = None,
+) -> dict:
     now = ensure_utc(as_of) or utcnow()
     conf = (
         db.query(OrderConfirmation)
@@ -565,6 +616,7 @@ def place_order(
             409,
         )
 
+    db.query(Cart.id).filter(Cart.user_id == user.id).with_for_update().first()
     cart = _get_or_create_cart(db, user)
     restaurant, items, subtotal, delivery_fee, taxes, total_amount, eta_minutes, _ = (
         _validate_cart_for_checkout(db, user, cart, as_of=now)

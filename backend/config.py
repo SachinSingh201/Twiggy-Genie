@@ -24,6 +24,7 @@ class Settings(BaseSettings):
     mcp_allowed_origins: str = "http://localhost:8000,http://localhost:5173,http://localhost:6274"
     eval_rate_limit_per_min: int = 120
     auth_rate_limit_per_min: int = 30
+    chat_rate_limit_per_min: int = 20
 
     llm_provider: str = "gemini"
     llm_model: str = "gemini-3.5-flash-lite"

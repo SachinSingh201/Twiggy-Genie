@@ -43,12 +43,17 @@ def test_system_prompt_excludes_untrusted_restaurant_data(client: TestClient, db
 
 def test_unconditional_approval_classifier() -> None:
     assert is_unconditional_approval("yes") is True
-    assert is_unconditional_approval("Yes, place the order!") is True
+    assert is_unconditional_approval("Yes, confirm!") is True
     assert is_unconditional_approval("confirm") is True
     assert is_unconditional_approval("haan kar do") is True
+    assert is_unconditional_approval("ok please go ahead.") is True
     assert is_unconditional_approval("No", confirm_action=True) is True
 
-    # Modification / conditional / negative messages must NOT count as approval
+    # Ordinary phrases with ok/yes or modification/negative words must NOT count as approval
+    assert is_unconditional_approval("ok show me desserts") is False
+    assert is_unconditional_approval("okay one more naan") is False
+    assert is_unconditional_approval("ok thanks") is False
+    assert is_unconditional_approval("Yes, place the order for paneer") is False
     assert is_unconditional_approval("Yes but change paneer to dosa") is False
     assert is_unconditional_approval("Yes, make it two instead") is False
     assert is_unconditional_approval("ok except remove the brownie") is False
@@ -277,3 +282,43 @@ def test_spa_served_from_fastapi_and_web_session_restore(client: TestClient) -> 
     restored = client.get("/api/auth/session")
     assert restored.status_code == 200
     assert restored.json()["csrf_token"] == s.json()["csrf_token"]
+
+
+@pytest.mark.asyncio
+async def test_retry_filter_internal_error_masking_and_chat_rate_limit(
+    client: TestClient, db_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import backend.services.genie_service as gs
+    from backend.config import get_settings
+
+    # 1. "generateContent" error must NOT trigger retry logic just because it contains "rate"
+    assert gs._is_retryable_llm_error(ValueError("Invalid generateContent payload")) is False
+    assert gs._is_retryable_llm_error(ValueError("HTTP 429 rate limit exceeded")) is True
+
+    # 2. Internal exception in _execute_mcp_tool must not leak str(exc)
+    async def boom(*_a, **_kw):
+        raise RuntimeError("SECRET_INTERNAL_STACK_DETAIL")
+
+    monkeypatch.setattr(gs.mcp, "call_tool", boom)
+    is_err, err_obj = await gs._execute_mcp_tool("u1", "view_cart", {})
+    assert is_err is True
+    assert "SECRET_INTERNAL_STACK_DETAIL" not in err_obj["message"]
+    assert err_obj["code"] == "TOOL_EXECUTION_ERROR"
+
+    # 3. /api/chat enforces per-user rate limit
+    token, _ = _new_eval_user(client, db_session)
+    monkeypatch.setattr(get_settings(), "chat_rate_limit_per_min", 2)
+    monkeypatch.setattr(get_settings(), "gemini_api_key", "")
+    for _ in range(2):
+        r = client.post(
+            "/api/chat",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"message": "hi"},
+        )
+        assert r.status_code == 200
+    r_limited = client.post(
+        "/api/chat",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"message": "hi"},
+    )
+    assert r_limited.status_code == 429

@@ -166,11 +166,34 @@ def test_confirmation_invalid_cases_and_concurrent_place_order(client: TestClien
     err_results = [r for r in results if r.startswith("ERR:")]
     assert len(ok_results) == 1, results
     assert len(err_results) == 1, results
+    db_session.expire_all()
 
     # 5. Reusing already-used confirmation fails
     with pytest.raises(ServiceError) as e_used:
         place_order(db_session, user, cid2, as_of=OPEN_IST)
     assert e_used.value.code == "CONFIRMATION_ALREADY_USED"
+
+    # 6. Concurrent place_order with TWO DIFFERENT valid confirmation IDs for the same cart:
+    # exactly ONE succeeds (0 duplicates)!
+    add_to_cart(db_session, user, "D0001", 1, as_of=OPEN_IST)
+    cid_a = preview_order(db_session, user, as_of=OPEN_IST)["confirmation_id"]
+    cid_b = preview_order(db_session, user, as_of=OPEN_IST)["confirmation_id"]
+    assert cid_a != cid_b
+
+    def attempt_cid(target_cid: str) -> str:
+        with SessionLocal() as s:
+            u = s.query(User).filter(User.id == uid).one()
+            try:
+                order = place_order(s, u, target_cid, as_of=OPEN_IST)
+                return f"OK:{order['id']}"
+            except ServiceError as err:
+                return f"ERR:{err.code}"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        two_cid_results = list(pool.map(attempt_cid, [cid_a, cid_b]))
+
+    assert sum(1 for r in two_cid_results if r.startswith("OK:")) == 1, two_cid_results
+    assert sum(1 for r in two_cid_results if r.startswith("ERR:")) == 1, two_cid_results
 
 
 def test_order_lifecycle_and_cancel_rules(client: TestClient, db_session: Session) -> None:

@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import re
 import time
 from collections.abc import AsyncIterator
@@ -20,6 +21,8 @@ from backend.models import ChatTurn, OrderConfirmation, User, utcnow
 from backend.security import ensure_utc
 from backend.services import ServiceError, commerce_service
 
+logger = logging.getLogger(__name__)
+
 MAX_TOOL_CALLS_PER_TURN = 8
 LLM_MAX_RETRIES = 4
 LLM_TIMEOUT_SECONDS = 35.0
@@ -29,13 +32,28 @@ _NEGATION_OR_MOD_RE = re.compile(
     re.IGNORECASE,
 )
 _APPROVAL_RE = re.compile(
-    r"\b(yes|yep|yeah|yup|sure|ok|okay|confirm|confirmed|place order|place the order|go ahead|order it|proceed|haan|ha|theek hai|kar do|book it)\b",
+    r"(?:(?:yes|yep|yeah|yup|sure|ok|okay|confirm(?:ed)?|please|go ahead|proceed|place (?:the |my )?order|order it|book it|haan|ha|theek hai|kar do)[\s,.!]*)+",
     re.IGNORECASE,
 )
 
+_gemini_clients: dict[str, genai.Client] = {}
+_groq_clients: dict[str, AsyncGroq] = {}
+
+
+def _get_gemini_client(api_key: str) -> genai.Client:
+    if api_key not in _gemini_clients:
+        _gemini_clients[api_key] = genai.Client(api_key=api_key)
+    return _gemini_clients[api_key]
+
+
+def _get_groq_client(api_key: str) -> AsyncGroq:
+    if api_key not in _groq_clients:
+        _groq_clients[api_key] = AsyncGroq(api_key=api_key, timeout=LLM_TIMEOUT_SECONDS)
+    return _groq_clients[api_key]
+
 
 def is_unconditional_approval(message: str, confirm_action: bool = False) -> bool:
-    """Return True ONLY when user explicitly approves without conditions or modifications."""
+    """Return True ONLY when the entire message is unconditional approval."""
     if confirm_action:
         return True
     cleaned = message.strip()
@@ -43,7 +61,7 @@ def is_unconditional_approval(message: str, confirm_action: bool = False) -> boo
         return False
     if _NEGATION_OR_MOD_RE.search(cleaned):
         return False
-    return bool(_APPROVAL_RE.search(cleaned))
+    return bool(_APPROVAL_RE.fullmatch(cleaned))
 
 
 def build_system_prompt(user: User, usual_items: list[dict[str, Any]] | None = None) -> str:
@@ -254,8 +272,9 @@ async def _execute_mcp_tool(user_id: str, name: str, args: dict[str, Any]) -> tu
             except json.JSONDecodeError:
                 pass
         return True, {"code": "TOOL_ERROR", "message": raw}
-    except Exception as exc:
-        return True, {"code": "TOOL_EXECUTION_ERROR", "message": str(exc)}
+    except Exception:
+        logger.exception("Unexpected error executing MCP tool %s", name)
+        return True, {"code": "TOOL_EXECUTION_ERROR", "message": "Internal tool error. Please try again."}
     finally:
         _current_mcp_user_id.reset(tok)
 
@@ -265,7 +284,12 @@ def _is_retryable_llm_error(exc: Exception) -> bool:
         return True
     name = type(exc).__name__.lower()
     msg = str(exc).lower()
-    return any(k in name or k in msg for k in ("429", "rate", "quota", "timeout", "timed out", "503", "unavailable", "connect"))
+    if any(k in name for k in ("timeout", "connect", "ratelimit")):
+        return True
+    return any(
+        k in msg
+        for k in ("429", "rate limit", "rate_limit", "quota", "resource_exhausted", "timed out", "503", "service unavailable")
+    )
 
 
 async def _gemini_step(
@@ -276,7 +300,7 @@ async def _gemini_step(
     mcp_tools: list[Any],
 ) -> AsyncIterator[dict[str, Any]]:
     """Stream one Gemini LLM step, yielding token chunks and a final step_done payload."""
-    client = genai.Client(api_key=api_key)
+    client = _get_gemini_client(api_key)
     declarations = [
         genai_types.FunctionDeclaration(
             name=t.name,
@@ -292,6 +316,7 @@ async def _gemini_step(
     )
 
     for attempt in range(1, LLM_MAX_RETRIES + 1):
+        yielded_any_token = False
         try:
             text_parts: list[str] = []
             fn_calls: list[dict[str, Any]] = []
@@ -317,6 +342,7 @@ async def _gemini_step(
                                 model_parts.append(part)
                                 if getattr(part, "text", None):
                                     text_parts.append(part.text)
+                                    yielded_any_token = True
                                     yield {"type": "token", "text": part.text}
                                 if getattr(part, "function_call", None):
                                     fc = part.function_call
@@ -332,7 +358,7 @@ async def _gemini_step(
             }
             return
         except Exception as exc:
-            if attempt < LLM_MAX_RETRIES and _is_retryable_llm_error(exc):
+            if not yielded_any_token and attempt < LLM_MAX_RETRIES and _is_retryable_llm_error(exc):
                 await asyncio.sleep(2.0 * (2 ** (attempt - 1)))
                 continue
             code = "LLM_UNAVAILABLE" if _is_retryable_llm_error(exc) else "LLM_REQUEST_ERROR"
@@ -352,7 +378,7 @@ async def _groq_step(
     mcp_tools: list[Any],
 ) -> AsyncIterator[dict[str, Any]]:
     """Stream one Groq LLM step, yielding token chunks and a final step_done payload."""
-    client = AsyncGroq(api_key=api_key, timeout=LLM_TIMEOUT_SECONDS)
+    client = _get_groq_client(api_key)
     tools = [
         {
             "type": "function",
@@ -367,6 +393,7 @@ async def _groq_step(
     full_messages = [{"role": "system", "content": system_prompt}, *messages]
 
     for attempt in range(1, LLM_MAX_RETRIES + 1):
+        yielded_any_token = False
         try:
             text_parts: list[str] = []
             tc_map: dict[int, dict[str, str]] = {}
@@ -390,6 +417,7 @@ async def _groq_step(
                 delta = chunk.choices[0].delta
                 if getattr(delta, "content", None):
                     text_parts.append(delta.content)
+                    yielded_any_token = True
                     yield {"type": "token", "text": delta.content}
                 if getattr(delta, "tool_calls", None):
                     for tc in delta.tool_calls:
@@ -434,7 +462,7 @@ async def _groq_step(
             }
             return
         except Exception as exc:
-            if attempt < LLM_MAX_RETRIES and _is_retryable_llm_error(exc):
+            if not yielded_any_token and attempt < LLM_MAX_RETRIES and _is_retryable_llm_error(exc):
                 await asyncio.sleep(2.0 * (2 ** (attempt - 1)))
                 continue
             code = "LLM_UNAVAILABLE" if _is_retryable_llm_error(exc) else "LLM_REQUEST_ERROR"
@@ -444,6 +472,61 @@ async def _groq_step(
                 else f"Genie LLM configuration/request error: {type(exc).__name__}"
             )
             raise ServiceError(code, msg, 503 if code == "LLM_UNAVAILABLE" else 502) from exc
+
+
+def _format_turn_for_llm(turn: ChatTurn) -> str:
+    """Include compact restaurant/dish/cart/order IDs from tool calls so follow-ups skip re-searching."""
+    if turn.role != "assistant" or not turn.tool_calls_json:
+        return turn.content
+    seen_rests: list[str] = []
+    seen_dishes: list[str] = []
+    cart_items: list[str] = []
+    extra_ids: list[str] = []
+
+    for tc in turn.tool_calls_json:
+        if tc.get("is_error") or not isinstance(tc.get("result"), dict):
+            continue
+        name = tc.get("name")
+        res = tc["result"]
+        if name == "search_restaurants":
+            for r in res.get("items", [])[:5]:
+                tag = f"{r.get('id')}:{r.get('name')}"
+                if tag not in seen_rests:
+                    seen_rests.append(tag)
+        elif name == "get_menu":
+            r = res.get("restaurant") or {}
+            if r.get("id"):
+                tag = f"{r.get('id')}:{r.get('name')}"
+                if tag not in seen_rests:
+                    seen_rests.append(tag)
+            for d in res.get("items", [])[:8]:
+                tag = f"{d.get('id')}:{d.get('name')}(₹{d.get('price')},spice={d.get('spice_level')})"
+                if tag not in seen_dishes:
+                    seen_dishes.append(tag)
+        elif name in ("add_to_cart", "view_cart"):
+            cart_items = [
+                f"{i.get('dish_id')}:{i.get('name')}x{i.get('quantity')}"
+                for i in res.get("items", [])
+            ]
+            if res.get("restaurant_id"):
+                extra_ids.append(f"cart_restaurant={res['restaurant_id']}")
+        elif name == "preview_order" and res.get("confirmation_id"):
+            extra_ids.append(f"confirmation_id={res['confirmation_id']}")
+        elif name == "place_order" and res.get("id"):
+            extra_ids.append(f"order_id={res['id']}")
+
+    parts: list[str] = []
+    if seen_rests:
+        parts.append("restaurants=[" + ", ".join(seen_rests[:5]) + "]")
+    if seen_dishes:
+        parts.append("dishes=[" + ", ".join(seen_dishes[:8]) + "]")
+    if cart_items:
+        parts.append("cart=[" + ", ".join(cart_items) + "]")
+    if extra_ids:
+        parts.extend(extra_ids)
+    if not parts:
+        return turn.content
+    return f"{turn.content}\n[Context IDs: {'; '.join(parts)}]"
 
 
 async def run_genie_turn_stream(
@@ -489,12 +572,12 @@ async def run_genie_turn_stream(
     usual_items = commerce_service.get_user_usual_preferences(db, user)
     system_prompt = build_system_prompt(user, usual_items=usual_items)
 
-    # Build provider-specific conversation context from persisted turns
+    # Build provider-specific conversation context from persisted turns (preserving IDs)
     if provider == "gemini":
         gemini_contents: list[genai_types.Content] = [
             genai_types.Content(
                 role="model" if t.role == "assistant" else "user",
-                parts=[genai_types.Part.from_text(text=t.content)],
+                parts=[genai_types.Part.from_text(text=_format_turn_for_llm(t))],
             )
             for t in history
         ]
@@ -503,7 +586,7 @@ async def run_genie_turn_stream(
         )
     else:
         groq_messages: list[dict[str, Any]] = [
-            {"role": "assistant" if t.role == "assistant" else "user", "content": t.content}
+            {"role": "assistant" if t.role == "assistant" else "user", "content": _format_turn_for_llm(t)}
             for t in history
         ]
         groq_messages.append({"role": "user", "content": message.strip()})

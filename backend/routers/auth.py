@@ -57,9 +57,8 @@ def _set_session_cookie(response: Response, raw_session: str) -> None:
 
 
 def _client_ip(request: Request) -> str:
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
+    # Rely on Uvicorn's proxy_headers resolution (request.client.host) instead of
+    # trusting client-supplied leftmost X-Forwarded-For entries, which are spoofable.
     return request.client.host if request.client else "unknown"
 
 

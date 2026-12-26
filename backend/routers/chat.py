@@ -1,13 +1,15 @@
 """Genie streaming SSE chat and conversation history routes."""
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
+from backend.config import get_settings
 from backend.db import get_db
 from backend.models import ChatTurn, User
 from backend.routers.auth import get_current_user
 from backend.schemas.chat import ChatHistoryResponse, ChatRequest, ChatTurnOut
+from backend.security import rate_limiter
 from backend.services.genie_service import run_genie_turn_stream
 
 router = APIRouter(prefix="/api/chat", tags=["chat"])
@@ -20,6 +22,12 @@ async def chat_stream(
     db: Session = Depends(get_db),
 ) -> StreamingResponse:
     """Stream Genie's tool trace, cart updates, and response tokens over SSE."""
+    limit = get_settings().chat_rate_limit_per_min
+    if not rate_limiter.allow(f"chat:{current_user.id}", limit=limit, window_seconds=60):
+        raise HTTPException(
+            status_code=429,
+            detail={"code": "RATE_LIMITED", "message": "Chat rate limit reached. Please wait a minute."},
+        )
 
     async def event_generator():
         async for chunk in run_genie_turn_stream(

@@ -230,12 +230,13 @@ def test_eval_token_contract_validation_and_rate_limit(client: TestClient) -> No
         )
         assert r.status_code == 201
 
-    # Rate limit triggers once per-minute threshold is exceeded
+    # Rate limit triggers once per-minute threshold is exceeded, and cannot be bypassed via X-Forwarded-For
     limit = get_settings().eval_rate_limit_per_min
     hit_429 = False
-    for _ in range(limit):
+    for idx in range(limit):
         r = client.post(
             "/api/eval/token",
+            headers={"X-Forwarded-For": f"203.0.113.{idx % 250 + 1}"},
             json={"diet": "veg", "allergens": [], "city": "Pune"},
         )
         if r.status_code == 429:
