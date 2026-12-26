@@ -1,10 +1,13 @@
 """FastAPI application entrypoint."""
 
+from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from starlette.routing import Route
 
 from backend.config import get_settings
+from backend.mcp_server import build_mcp_asgi_app, mcp
 from backend.routers.auth import router as auth_router
 from backend.routers.commerce import router as commerce_router
 from backend.services import ServiceError
@@ -12,7 +15,14 @@ from backend.services import ServiceError
 
 def create_app() -> FastAPI:
     settings = get_settings()
-    app = FastAPI(title="Twiggy Genie API", version="0.1.0")
+    mcp_asgi = build_mcp_asgi_app()
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        async with mcp.session_manager.run():
+            yield
+
+    app = FastAPI(title="Twiggy Genie API", version="0.2.0", lifespan=lifespan)
 
     app.add_middleware(
         CORSMiddleware,
@@ -35,6 +45,13 @@ def create_app() -> FastAPI:
 
     app.include_router(auth_router)
     app.include_router(commerce_router)
+
+    app.router.routes.append(
+        Route("/mcp", endpoint=mcp_asgi, methods=["GET", "POST", "DELETE", "OPTIONS"])
+    )
+    app.router.routes.append(
+        Route("/mcp/", endpoint=mcp_asgi, methods=["GET", "POST", "DELETE", "OPTIONS"])
+    )
     return app
 
 
