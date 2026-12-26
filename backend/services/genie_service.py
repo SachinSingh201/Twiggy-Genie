@@ -101,7 +101,7 @@ def build_system_prompt(user: User, usual_items: list[dict[str, Any]] | None = N
         "6. Before placing any order, ALWAYS call preview_order, show the itemized breakdown, fees, total, ETA, and any warnings "
         "(such as exceeding budget), and wait for the user's explicit 'yes' in a subsequent message.\n"
         "7. For orders strictly above ₹2,000, inform the user that a second explicit confirmation is required and ask again before calling place_order.\n"
-        "8. Keep replies concise, helpful, and grounded strictly in tool outputs."
+        "8. Reply in clean plain text without Markdown formatting (no **bold**, *italics*, or # headings). Keep replies concise, helpful, and grounded strictly in tool outputs."
     )
 
 

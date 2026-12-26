@@ -36,6 +36,7 @@ export default function App() {
   const [listening, setListening] = useState(false);
   const endRef = useRef(null);
   const orderStreamRef = useRef(null);
+  const trackedOrderIdRef = useRef(null);
 
   useEffect(() => {
     api.getSession()
@@ -61,10 +62,21 @@ export default function App() {
     };
   }, []);
 
-  function subscribeOrderTracking(orderId) {
+  useEffect(() => {
+    if (!showSettings) return;
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') setShowSettings(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showSettings]);
+
+  function subscribeOrderTracking(orderId, silentInitial = false) {
     if (orderStreamRef.current) {
       orderStreamRef.current.close();
     }
+    trackedOrderIdRef.current = orderId;
+    let seenFirst = false;
     const es = new EventSource(`/api/orders/${encodeURIComponent(orderId)}/stream`, { withCredentials: true });
     orderStreamRef.current = es;
     es.addEventListener('status', (ev) => {
@@ -74,17 +86,21 @@ export default function App() {
           const rest = prev.filter((o) => o.id !== order.id);
           return [order, ...rest];
         });
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: `track-${order.id}-${order.status}-${Date.now()}`,
-            role: 'assistant',
-            content: `Live order update (${order.restaurant_name}): status is now ${order.status}.`,
-            toolCalls: [],
-          },
-        ]);
+        if (!silentInitial || seenFirst) {
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: `track-${order.id}-${order.status}-${Date.now()}`,
+              role: 'assistant',
+              content: `Live order update (${order.restaurant_name}): status is now ${order.status}.`,
+              toolCalls: [],
+            },
+          ]);
+        }
+        seenFirst = true;
         if (['DELIVERED', 'CANCELLED'].includes(order.status)) {
           es.close();
+          trackedOrderIdRef.current = null;
         }
       } catch {}
     });
@@ -123,6 +139,11 @@ export default function App() {
       const [c, o] = await Promise.all([api.getCart(), api.listOrders()]);
       setCart(c);
       setOrders(o);
+      if (c.items.length === 0) setPendingPreview(null);
+      const active = o.find((ord) => !['DELIVERED', 'CANCELLED'].includes(ord.status));
+      if (active && trackedOrderIdRef.current !== active.id) {
+        subscribeOrderTracking(active.id, true);
+      }
     } catch {}
   }
 
@@ -137,6 +158,13 @@ export default function App() {
           toolCalls: t.tool_calls || [],
         }))
       );
+      const last = h.turns.filter((t) => t.role === 'assistant').at(-1);
+      const calls = last?.tool_calls || [];
+      const pvIdx = calls.findLastIndex((c) => c.name === 'preview_order' && !c.is_error);
+      const invalidated = calls.some(
+        (c, idx) => idx > pvIdx && ['add_to_cart', 'place_order'].includes(c.name) && !c.is_error
+      );
+      setPendingPreview(pvIdx !== -1 && !invalidated ? calls[pvIdx].result || null : null);
     } catch {}
   }
 
@@ -194,6 +222,7 @@ export default function App() {
               )
             );
           } else if (event === 'tool_result') {
+            if (data.name === 'add_to_cart' && !data.is_error) setPendingPreview(null);
             setMessages((prev) =>
               prev.map((m) => {
                 if (m.id !== botId) return m;
@@ -432,9 +461,10 @@ export default function App() {
                     {m.toolCalls.map((tc, i) => (
                       <details key={i} className="trace-item">
                         <summary>
-                          <strong>{tc.name}</strong>({JSON.stringify(tc.args || {})})
+                          <strong>{tc.name}</strong>
                           {tc.pending ? ' …' : tc.is_error ? <span className="badge-err">BLOCKED</span> : <span className="badge-ok">OK ({tc.duration_ms}ms)</span>}
                         </summary>
+                        <pre>Args: {JSON.stringify(tc.args || {}, null, 2)}</pre>
                         {!tc.pending && <pre>{JSON.stringify(tc.result, null, 2)}</pre>}
                       </details>
                     ))}
@@ -447,6 +477,10 @@ export default function App() {
             {pendingPreview && (
               <div className="preview-card">
                 <strong>Order Preview — {pendingPreview.restaurant_name}</strong>
+                {pendingPreview.items?.map((i) => (
+                  <div key={i.dish_id}>{i.quantity} × {i.name}: ₹{i.line_total}</div>
+                ))}
+                <div>Deliver to: {pendingPreview.delivery_address}</div>
                 <div>Total: ₹{pendingPreview.total_amount} (Subtotal ₹{pendingPreview.subtotal} + Delivery ₹{pendingPreview.delivery_fee} + GST ₹{pendingPreview.taxes}) · ETA {pendingPreview.eta_minutes} min</div>
                 {pendingPreview.warnings?.map((w, i) => <div key={i} className="warn">⚠ {w}</div>)}
                 <div style={{ marginTop: 8 }}>
