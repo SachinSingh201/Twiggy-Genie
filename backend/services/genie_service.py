@@ -48,7 +48,7 @@ def _get_gemini_client(api_key: str) -> genai.Client:
 
 def _get_groq_client(api_key: str) -> AsyncGroq:
     if api_key not in _groq_clients:
-        _groq_clients[api_key] = AsyncGroq(api_key=api_key, timeout=LLM_TIMEOUT_SECONDS)
+        _groq_clients[api_key] = AsyncGroq(api_key=api_key, timeout=LLM_TIMEOUT_SECONDS, max_retries=0)
     return _groq_clients[api_key]
 
 
@@ -572,24 +572,22 @@ async def run_genie_turn_stream(
     usual_items = commerce_service.get_user_usual_preferences(db, user)
     system_prompt = build_system_prompt(user, usual_items=usual_items)
 
-    # Build provider-specific conversation context from persisted turns (preserving IDs)
-    if provider == "gemini":
-        gemini_contents: list[genai_types.Content] = [
-            genai_types.Content(
-                role="model" if t.role == "assistant" else "user",
-                parts=[genai_types.Part.from_text(text=_format_turn_for_llm(t))],
-            )
-            for t in history
-        ]
-        gemini_contents.append(
-            genai_types.Content(role="user", parts=[genai_types.Part.from_text(text=message.strip())])
+    # Build conversation contexts so Gemini can seamlessly fail over to Groq on 429/timeout
+    gemini_contents: list[genai_types.Content] = [
+        genai_types.Content(
+            role="model" if t.role == "assistant" else "user",
+            parts=[genai_types.Part.from_text(text=_format_turn_for_llm(t))],
         )
-    else:
-        groq_messages: list[dict[str, Any]] = [
-            {"role": "assistant" if t.role == "assistant" else "user", "content": _format_turn_for_llm(t)}
-            for t in history
-        ]
-        groq_messages.append({"role": "user", "content": message.strip()})
+        for t in history
+    ]
+    gemini_contents.append(
+        genai_types.Content(role="user", parts=[genai_types.Part.from_text(text=message.strip())])
+    )
+    groq_messages: list[dict[str, Any]] = [
+        {"role": "assistant" if t.role == "assistant" else "user", "content": _format_turn_for_llm(t)}
+        for t in history
+    ]
+    groq_messages.append({"role": "user", "content": message.strip()})
 
     tool_trace: list[dict[str, Any]] = []
     total_in_tokens = 0
@@ -603,12 +601,22 @@ async def run_genie_turn_stream(
     try:
         while True:
             step_result: dict[str, Any] | None = None
+            emitted_tokens = False
             if provider == "gemini":
-                async for ev in _gemini_step(model, settings.gemini_api_key, system_prompt, gemini_contents, mcp_tools):
-                    if ev["type"] == "token":
-                        yield _format_sse("token", {"text": ev["text"]})
-                    else:
-                        step_result = ev
+                try:
+                    async for ev in _gemini_step(model, settings.gemini_api_key, system_prompt, gemini_contents, mcp_tools):
+                        if ev["type"] == "token":
+                            emitted_tokens = True
+                            yield _format_sse("token", {"text": ev["text"]})
+                        else:
+                            step_result = ev
+                except ServiceError as exc:
+                    if exc.code == "LLM_UNAVAILABLE" and settings.groq_api_key and not emitted_tokens:
+                        logger.warning("Gemini unavailable (%s); failing over to Groq", exc.message)
+                        provider = "groq"
+                        model = "openai/gpt-oss-120b"
+                        continue
+                    raise
             else:
                 async for ev in _groq_step(model, settings.groq_api_key, system_prompt, groq_messages, mcp_tools):
                     if ev["type"] == "token":
@@ -636,10 +644,20 @@ async def run_genie_turn_stream(
             if provider == "gemini":
                 gemini_contents.append(step_result["assistant_content"])
                 gemini_tool_parts: list[genai_types.Part] = []
+                # Keep groq_messages synchronized in case a later step fails over to Groq
+                groq_calls = [
+                    {
+                        "id": f"call_{len(tool_trace) + idx}",
+                        "type": "function",
+                        "function": {"name": c["name"], "arguments": json.dumps(c.get("args") or {})},
+                    }
+                    for idx, c in enumerate(calls)
+                ]
+                groq_messages.append({"role": "assistant", "content": None, "tool_calls": groq_calls})
             else:
                 groq_messages.append(step_result["assistant_message"])
 
-            for call in calls:
+            for idx, call in enumerate(calls):
                 t_name = call["name"]
                 t_args = dict(call.get("args") or {})
                 yield _format_sse("tool_call", {"name": t_name, "args": t_args})
@@ -696,6 +714,14 @@ async def run_genie_turn_stream(
                             name=t_name,
                             response={"error": parsed} if is_err else {"result": parsed},
                         )
+                    )
+                    groq_messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": f"call_{len(tool_trace) - len(calls) + idx}",
+                            "name": t_name,
+                            "content": json.dumps(parsed),
+                        }
                     )
                 else:
                     groq_messages.append(

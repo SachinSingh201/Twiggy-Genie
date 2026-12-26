@@ -429,6 +429,7 @@ export default function App() {
                 await api.resetChat('default');
                 setMessages([]);
                 setPendingPreview(null);
+                setChatError('');
               }}
             >
               New Chat

@@ -335,3 +335,36 @@ async def test_retry_filter_internal_error_masking_and_chat_rate_limit(
     r_global = client.post("/api/chat", headers={"Authorization": f"Bearer {token_b}"}, json={"message": "hi"})
     assert r_global.status_code == 429
     assert r_global.json()["detail"]["message"] == "Busy, try again in a minute."
+
+    # 5. Gemini LLM_UNAVAILABLE automatically fails over to Groq when GROQ_API_KEY is configured
+    rate_limiter.reset()
+    from backend.services import ServiceError
+
+    async def failing_gemini(*_a, **_kw):
+        raise ServiceError("LLM_UNAVAILABLE", "Quota exhausted", 503)
+        yield  # pragma: no cover
+
+    async def working_groq(model, api_key, system_prompt, messages, mcp_tools):
+        yield {"type": "token", "text": "Fallback Groq worked."}
+        yield {
+            "type": "step_done",
+            "text": "Fallback Groq worked.",
+            "tool_calls": [],
+            "assistant_message": {"role": "assistant", "content": "Fallback Groq worked."},
+            "input_tokens": 10,
+            "output_tokens": 5,
+        }
+
+    monkeypatch.setattr(gs, "_gemini_step", failing_gemini)
+    monkeypatch.setattr(gs, "_groq_step", working_groq)
+    monkeypatch.setattr(get_settings(), "llm_provider", "gemini")
+    monkeypatch.setattr(get_settings(), "gemini_api_key", "dummy-gem")
+    monkeypatch.setattr(get_settings(), "groq_api_key", "dummy-groq")
+
+    r_fb = client.post(
+        "/api/chat",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"message": "hello", "session_id": "fb-test"},
+    )
+    assert r_fb.status_code == 200
+    assert "Fallback Groq worked." in r_fb.text
