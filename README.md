@@ -40,8 +40,15 @@ docker compose up --build
 
 ---
 
-## Getting a Test / Eval Bearer Token
+## Test Login & Eval Token
 
+### Web UI Test Login (Seeded Automatically)
+Use the **"Fill Demo Account"** button on the login page, or log in manually:
+- **Email**: `demo@twiggy.local`
+- **Password**: `DemoPass!2026`
+- **Profile**: Bengaluru · `veg` · Allergens: `["peanut"]` · Budget: `₹500`
+
+### Programmatic Eval / MCP Token
 `POST /api/eval/token` requires no auth header, creates a fresh isolated user in the requested city with default city-centroid coordinates, and returns a bearer token usable for both REST and `/mcp`:
 
 ```bash
@@ -130,5 +137,15 @@ python evals/run.py --base-url https://your-app.onrender.com --limit 25
 | M4 Genie SSE agent, tool trace, live cart UI, earlier-turn approval gate | `backend/services/genie_service.py`, `backend/routers/chat.py`, `frontend/` | `tests/test_phase5_genie.py` (5 passed) + Vite build |
 | M5 Fail-closed diet/allergens, >₹2,000 2-step state, injection isolation, CORS/Origin | `backend/services/safety.py`, `backend/mcp_server.py`, `backend/services/genie_service.py` | `tests/test_phase2_safety.py` (6 passed) |
 | M6 DB-state eval harness (`evals/run.py`) | `evals/run.py`, `evals/scorer.py` | `tests/test_phase6_evals.py` (2 passed) + live 25-intent run (**20/25 passed, 0 constraint violations**) |
+| G1 Streaming SSE chat & tool trace | `backend/routers/chat.py`, `frontend/src/App.jsx` | Verified in `tests/test_phase5_genie.py` & Vite build |
+| G2 "Your usual" preference memory | `backend/services/commerce_service.py`, `backend/services/genie_service.py` | `tests/test_phase8_bonus.py` |
+| G3 Live order tracking SSE stream | `backend/routers/commerce.py` (`/api/orders/{id}/stream`), `frontend/src/App.jsx` | `tests/test_phase8_bonus.py` |
+| Bonus: Hinglish + Voice ordering (Web Speech API) | `backend/services/genie_service.py`, `frontend/src/App.jsx` | `tests/test_phase8_bonus.py` + Vite build |
 | CI & Deployment artifacts | `.github/workflows/ci.yml`, `Dockerfile`, `render.yaml`, `docker-compose.yml` | Local `backend.entrypoint` + `verify_live_mcp.py` passed; **Cloud deploy pending Neon/Render setup** |
-| G1–G3 / Bonus (live order push in chat, "your usual", Hinglish, voice) | — | **Incomplete (Phase 8 optional)** |
+
+---
+
+## AI Usage Log
+
+- **Coding & Architecture Assistance**: Used an AI coding assistant iteratively across Phases 1–8 (designing schema/migrations, TDD safety tests, MCP SDK v2 integration, Genie tool-calling loop, React + Vite UI, and DB-state eval analysis). All code, test runs, and git commits were verified directly via `pytest`, `npm run build`, `@modelcontextprotocol/inspector`, and `evals/run.py`.
+- **Runtime LLM**: Genie runs on `google-genai` (`gemini-3.5-flash-lite`) or `groq` (`qwen/qwen3.8-27b`) configured via `LLM_PROVIDER` and `LLM_MODEL` environment variables, with zero restaurant/dish descriptions in the system prompt and code-enforced safety & confirmation gates.

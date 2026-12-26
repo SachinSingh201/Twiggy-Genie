@@ -743,3 +743,52 @@ def cancel_order(db: Session, user: User, order_id: str, *, as_of: datetime | No
     db.commit()
     db.refresh(order)
     return _serialize_order(order, restaurant_name, as_of=now)
+
+
+def get_user_usual_preferences(db: Session, user: User, limit: int = 3) -> list[dict]:
+    """Return the user's most frequently ordered safe dishes from past non-cancelled orders."""
+    rows = (
+        db.query(Order, Restaurant.name)
+        .join(Restaurant, Order.restaurant_id == Restaurant.id)
+        .filter(Order.user_id == user.id, Order.cancelled_at.is_(None))
+        .order_by(Order.placed_at.desc())
+        .limit(30)
+        .all()
+    )
+    counts: dict[str, dict] = {}
+    for order, rest_name in rows:
+        for snap in order.items_snapshot or []:
+            did = snap.get("dish_id")
+            if not did:
+                continue
+            entry = counts.setdefault(
+                did,
+                {
+                    "dish_id": did,
+                    "dish_name": snap.get("name", ""),
+                    "restaurant_id": order.restaurant_id,
+                    "restaurant_name": rest_name,
+                    "order_count": 0,
+                },
+            )
+            entry["order_count"] += int(snap.get("quantity", 1))
+
+    if not counts:
+        return []
+
+    # Re-verify against current user diet/allergens and city before surfacing
+    dishes_by_id = {
+        d.id: d for d in db.query(Dish).filter(Dish.id.in_(list(counts.keys()))).all()
+    }
+    safe_prefs: list[dict] = []
+    for item in sorted(counts.values(), key=lambda x: -x["order_count"]):
+        dish = dishes_by_id.get(item["dish_id"])
+        if dish is None:
+            continue
+        ok, _, _ = evaluate_dish_safety(dish, user)
+        if ok:
+            item["price"] = dish.price
+            safe_prefs.append(item)
+        if len(safe_prefs) >= limit:
+            break
+    return safe_prefs

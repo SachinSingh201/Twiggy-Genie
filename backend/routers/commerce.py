@@ -1,6 +1,9 @@
 """REST routes for Twiggy Commerce API."""
 
+import asyncio
+import json
 from fastapi import APIRouter, Depends, Query
+from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from backend.db import get_db
@@ -155,3 +158,32 @@ def cancel_order(
     db: Session = Depends(get_db),
 ) -> OrderOut:
     return OrderOut(**commerce_service.cancel_order(db, current_user, order_id))
+
+
+@router.get("/orders/{order_id}/stream")
+async def stream_order_status(
+    order_id: str,
+    once: bool = Query(default=False),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> StreamingResponse:
+    """Push live timestamp-derived order status updates over SSE (G3)."""
+    initial = commerce_service.track_order(db, current_user, order_id)
+
+    async def event_stream():
+        last_status = None
+        while True:
+            db.expire_all()
+            current = commerce_service.track_order(db, current_user, order_id)
+            if current["status"] != last_status:
+                last_status = current["status"]
+                yield f"event: status\ndata: {json.dumps(current, default=str)}\n\n"
+            if once or last_status in ("DELIVERED", "CANCELLED"):
+                break
+            await asyncio.sleep(3.0)
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "Connection": "keep-alive"},
+    )

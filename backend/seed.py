@@ -5,8 +5,10 @@ from pathlib import Path
 from sqlalchemy.orm import Session
 
 from backend.config import PROJECT_ROOT
+from backend.constants import CITY_CENTROIDS
 from backend.db import get_session_factory
-from backend.models import Dish, Restaurant
+from backend.models import Dish, Restaurant, User
+from backend.security import hash_password
 
 
 def seed_database(db: Session, data_dir: Path | None = None) -> tuple[int, int]:
@@ -54,6 +56,28 @@ def seed_database(db: Session, data_dir: Path | None = None) -> tuple[int, int]:
         d.rating = float(item["rating"])
 
     db.commit()
+
+    # Ensure deterministic non-eval demo login exists for manual / incognito testing
+    demo_email = "demo@twiggy.local"
+    if db.query(User).filter(User.email == demo_email).first() is None:
+        lat, lng = CITY_CENTROIDS["Bengaluru"]
+        db.add(
+            User(
+                email=demo_email,
+                name="Demo Foodie",
+                password_hash=hash_password("DemoPass!2026"),
+                address="12 MG Road, Bengaluru",
+                city="Bengaluru",
+                lat=lat,
+                lng=lng,
+                diet="veg",
+                allergens=["peanut"],
+                default_budget=500,
+                is_eval=False,
+            )
+        )
+        db.commit()
+
     return len(restaurants_data), len(dishes_data)
 
 

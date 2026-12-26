@@ -32,7 +32,10 @@ export default function App() {
   const [tokens, setTokens] = useState([]);
   const [newToken, setNewToken] = useState('');
   const [chatError, setChatError] = useState('');
+  const [voiceOut, setVoiceOut] = useState(false);
+  const [listening, setListening] = useState(false);
   const endRef = useRef(null);
+  const orderStreamRef = useRef(null);
 
   useEffect(() => {
     api.getSession()
@@ -49,6 +52,71 @@ export default function App() {
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, streaming]);
+
+  useEffect(() => {
+    return () => {
+      if (orderStreamRef.current) {
+        orderStreamRef.current.close();
+      }
+    };
+  }, []);
+
+  function subscribeOrderTracking(orderId) {
+    if (orderStreamRef.current) {
+      orderStreamRef.current.close();
+    }
+    const es = new EventSource(`/api/orders/${encodeURIComponent(orderId)}/stream`, { withCredentials: true });
+    orderStreamRef.current = es;
+    es.addEventListener('status', (ev) => {
+      try {
+        const order = JSON.parse(ev.data);
+        setOrders((prev) => {
+          const rest = prev.filter((o) => o.id !== order.id);
+          return [order, ...rest];
+        });
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `track-${order.id}-${order.status}-${Date.now()}`,
+            role: 'assistant',
+            content: `Live order update (${order.restaurant_name}): status is now ${order.status}.`,
+            toolCalls: [],
+          },
+        ]);
+        if (['DELIVERED', 'CANCELLED'].includes(order.status)) {
+          es.close();
+        }
+      } catch {}
+    });
+    es.onerror = () => es.close();
+  }
+
+  function speakText(text) {
+    if (!voiceOut || !window.speechSynthesis || !text) return;
+    window.speechSynthesis.cancel();
+    const utter = new SpeechSynthesisUtterance(text);
+    utter.lang = 'en-IN';
+    window.speechSynthesis.speak(utter);
+  }
+
+  function startVoiceInput() {
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SR) {
+      setChatError('Voice input requires Chrome/Edge Web Speech API.');
+      return;
+    }
+    const rec = new SR();
+    rec.lang = 'en-IN';
+    rec.interimResults = false;
+    setListening(true);
+    rec.onresult = (ev) => {
+      const transcript = ev.results?.[0]?.[0]?.transcript || '';
+      if (transcript) sendMessage(transcript);
+    };
+    rec.onerror = () => setListening(false);
+    rec.onend = () => setListening(false);
+    rec.start();
+  }
 
   async function refreshSidebar() {
     try {
@@ -141,11 +209,16 @@ export default function App() {
             setPendingPreview(data);
           } else if (event === 'order_placed') {
             setPendingPreview(null);
+            if (data?.id) subscribeOrderTracking(data.id);
             refreshSidebar();
           } else if (event === 'error') {
             setChatError(data.message || 'Chat error');
           } else if (event === 'done') {
-            if (data.order) setPendingPreview(null);
+            if (data.order) {
+              setPendingPreview(null);
+              subscribeOrderTracking(data.order.id);
+            }
+            if (data.text) speakText(data.text);
             refreshSidebar();
           }
         },
@@ -289,6 +362,15 @@ export default function App() {
             </>
           )}
           <button type="submit">{authMode === 'signup' ? 'Create Account' : 'Log In'}</button>
+          {authMode === 'login' && (
+            <button
+              type="button"
+              className="secondary"
+              onClick={() => setForm({ ...form, email: 'demo@twiggy.local', password: 'DemoPass!2026' })}
+            >
+              Fill Demo Account (demo@twiggy.local)
+            </button>
+          )}
         </form>
       </div>
     );
@@ -327,9 +409,9 @@ export default function App() {
           <div className="suggestions">
             {[
               'Order something spicy under ₹300 in 30 mins',
-              'Get me a light lunch',
+              'Kuch teekha veg mangwao under ₹300',
+              'Order my usual',
               'Show my cart',
-              'Make it two',
             ].map((q) => (
               <button key={q} className="secondary" onClick={() => sendMessage(q)} disabled={streaming}>
                 {q}
@@ -385,8 +467,19 @@ export default function App() {
               sendMessage(input);
             }}
           >
+            <button type="button" className="secondary" onClick={startVoiceInput} disabled={streaming || listening}>
+              {listening ? 'Listening...' : 'Mic'}
+            </button>
+            <button
+              type="button"
+              className="secondary"
+              onClick={() => setVoiceOut((v) => !v)}
+              title="Toggle spoken replies"
+            >
+              {voiceOut ? 'Voice On' : 'Voice Off'}
+            </button>
             <input
-              placeholder="Ask Genie (e.g. 'spicy paneer under 300' or 'swap for less spicy')..."
+              placeholder="Ask Genie in English or Hinglish (e.g. 'teekha paneer under 300')..."
               value={input}
               onChange={(e) => setInput(e.target.value)}
               disabled={streaming}
