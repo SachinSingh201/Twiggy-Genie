@@ -1,15 +1,20 @@
 {
-  "timestamp_utc": "20261226T122526Z",
+  "timestamp_utc": "20261226T132303Z",
   "provider": "gemini",
   "model": "gemini-3.5-flash-lite",
-  "total_intents": 25,
-  "passed": 16,
-  "task_success_rate": 0.64,
+  "models_used": {
+    "openai/gpt-oss-120b": 17,
+    "qwen/qwen3.8-27b": 12,
+    "openai/gpt-oss-20b": 4
+  },
+  "total_intents": 40,
+  "passed": 31,
+  "task_success_rate": 0.775,
   "constraint_violations": 0,
-  "avg_tool_calls": 2.92,
-  "avg_latency_ms": 9516.6,
-  "total_input_tokens": 193728,
-  "total_output_tokens": 2447,
-  "estimated_cost_usd": 0.020352,
-  "trace_file": "evals\\traces\\eval_20261226T122526Z.jsonl"
+  "avg_tool_calls": 2.65,
+  "avg_latency_ms": 26877.0,
+  "total_input_tokens": 214514,
+  "total_output_tokens": 14382,
+  "estimated_cost_usd": 0.027204,
+  "trace_file": "evals\\traces\\eval_20261226T132303Z.jsonl"
 }

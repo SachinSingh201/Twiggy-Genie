@@ -26,6 +26,7 @@ logger = logging.getLogger(__name__)
 MAX_TOOL_CALLS_PER_TURN = 8
 LLM_MAX_RETRIES = 4
 LLM_TIMEOUT_SECONDS = 35.0
+GROQ_FAILOVER_MODELS = ("openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b")
 
 _NEGATION_OR_MOD_RE = re.compile(
     r"\b(but|except|change|swap|instead|make it|remove|add|without|only if|wait|hold|no|nope|cancel|don't|do not|not|actually|lekin|par|badlo|hatao|nahi|mat)\b|\?",
@@ -279,6 +280,11 @@ async def _execute_mcp_tool(user_id: str, name: str, args: dict[str, Any]) -> tu
         _current_mcp_user_id.reset(tok)
 
 
+def _is_daily_quota_error(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return "quota" in msg or "resource_exhausted" in msg
+
+
 def _is_retryable_llm_error(exc: Exception) -> bool:
     if isinstance(exc, (asyncio.TimeoutError, TimeoutError, ConnectionError, OSError)):
         return True
@@ -358,7 +364,12 @@ async def _gemini_step(
             }
             return
         except Exception as exc:
-            if not yielded_any_token and attempt < LLM_MAX_RETRIES and _is_retryable_llm_error(exc):
+            if (
+                not yielded_any_token
+                and attempt < LLM_MAX_RETRIES
+                and _is_retryable_llm_error(exc)
+                and not _is_daily_quota_error(exc)
+            ):
                 await asyncio.sleep(2.0 * (2 ** (attempt - 1)))
                 continue
             code = "LLM_UNAVAILABLE" if _is_retryable_llm_error(exc) else "LLM_REQUEST_ERROR"
@@ -409,9 +420,10 @@ async def _groq_step(
                 stream=True,
             )
             async for chunk in stream:
-                if getattr(chunk, "usage", None):
-                    input_tokens = getattr(chunk.usage, "prompt_tokens", 0) or input_tokens
-                    output_tokens = getattr(chunk.usage, "completion_tokens", 0) or output_tokens
+                usage_obj = getattr(chunk, "usage", None) or getattr(getattr(chunk, "x_groq", None), "usage", None)
+                if usage_obj:
+                    input_tokens = getattr(usage_obj, "prompt_tokens", 0) or input_tokens
+                    output_tokens = getattr(usage_obj, "completion_tokens", 0) or output_tokens
                 if not chunk.choices:
                     continue
                 delta = chunk.choices[0].delta
@@ -462,7 +474,12 @@ async def _groq_step(
             }
             return
         except Exception as exc:
-            if not yielded_any_token and attempt < LLM_MAX_RETRIES and _is_retryable_llm_error(exc):
+            if (
+                not yielded_any_token
+                and attempt < LLM_MAX_RETRIES
+                and _is_retryable_llm_error(exc)
+                and not _is_daily_quota_error(exc)
+            ):
                 await asyncio.sleep(2.0 * (2 ** (attempt - 1)))
                 continue
             code = "LLM_UNAVAILABLE" if _is_retryable_llm_error(exc) else "LLM_REQUEST_ERROR"
@@ -598,6 +615,8 @@ async def run_genie_turn_stream(
     latest_order_payload: dict[str, Any] | None = None
     final_text = ""
 
+    groq_fallback_idx = 0
+
     try:
         while True:
             step_result: dict[str, Any] | None = None
@@ -612,17 +631,33 @@ async def run_genie_turn_stream(
                             step_result = ev
                 except ServiceError as exc:
                     if exc.code == "LLM_UNAVAILABLE" and settings.groq_api_key and not emitted_tokens:
-                        logger.warning("Gemini unavailable (%s); failing over to Groq", exc.message)
+                        logger.warning("Gemini unavailable (%s); failing over to Groq %s", exc.message, GROQ_FAILOVER_MODELS[0])
                         provider = "groq"
-                        model = "openai/gpt-oss-120b"
+                        model = GROQ_FAILOVER_MODELS[0]
+                        groq_fallback_idx = 1
                         continue
                     raise
             else:
-                async for ev in _groq_step(model, settings.groq_api_key, system_prompt, groq_messages, mcp_tools):
-                    if ev["type"] == "token":
-                        yield _format_sse("token", {"text": ev["text"]})
-                    else:
-                        step_result = ev
+                try:
+                    async for ev in _groq_step(model, settings.groq_api_key, system_prompt, groq_messages, mcp_tools):
+                        if ev["type"] == "token":
+                            emitted_tokens = True
+                            yield _format_sse("token", {"text": ev["text"]})
+                        else:
+                            step_result = ev
+                except ServiceError as exc:
+                    if (
+                        exc.code == "LLM_UNAVAILABLE"
+                        and not emitted_tokens
+                        and groq_fallback_idx < len(GROQ_FAILOVER_MODELS)
+                    ):
+                        next_model = GROQ_FAILOVER_MODELS[groq_fallback_idx]
+                        if next_model != model:
+                            logger.warning("Groq %s unavailable (%s); failing over to %s", model, exc.message, next_model)
+                            model = next_model
+                            groq_fallback_idx += 1
+                            continue
+                    raise
 
             assert step_result is not None
             total_in_tokens += step_result["input_tokens"]
@@ -657,6 +692,7 @@ async def run_genie_turn_stream(
             else:
                 groq_messages.append(step_result["assistant_message"])
 
+            call_base = len(tool_trace)
             for idx, call in enumerate(calls):
                 t_name = call["name"]
                 t_args = dict(call.get("args") or {})
@@ -718,7 +754,7 @@ async def run_genie_turn_stream(
                     groq_messages.append(
                         {
                             "role": "tool",
-                            "tool_call_id": f"call_{len(tool_trace) - len(calls) + idx}",
+                            "tool_call_id": f"call_{call_base + idx}",
                             "name": t_name,
                             "content": json.dumps(parsed),
                         }
@@ -754,6 +790,8 @@ async def run_genie_turn_stream(
             {
                 "session_id": session_id,
                 "text": final_text,
+                "provider": provider,
+                "model": model,
                 "tool_calls": tool_trace,
                 "usage": {"input_tokens": total_in_tokens, "output_tokens": total_out_tokens},
                 "preview": latest_preview_payload,

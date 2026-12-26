@@ -368,3 +368,53 @@ async def test_retry_filter_internal_error_masking_and_chat_rate_limit(
     )
     assert r_fb.status_code == 200
     assert "Fallback Groq worked." in r_fb.text
+
+    # 6. Multi-tool parallel step on Gemini followed by failover to Groq keeps matching tool_call_id values
+    rate_limiter.reset()
+    step_num = {"n": 0}
+    seen_groq_messages: list[dict] = []
+
+    async def multi_tool_then_fail_gemini(model, api_key, system_prompt, contents, mcp_tools):
+        step_num["n"] += 1
+        if step_num["n"] == 1:
+            yield {
+                "type": "step_done",
+                "text": "",
+                "tool_calls": [
+                    {"name": "search_restaurants", "args": {"veg_only": True, "page_size": 1}},
+                    {"name": "view_cart", "args": {}},
+                ],
+                "assistant_content": {"role": "model", "parts": []},
+                "input_tokens": 20,
+                "output_tokens": 10,
+            }
+        else:
+            raise ServiceError("LLM_UNAVAILABLE", "Quota hit mid-turn", 503)
+
+    async def inspect_groq(model, api_key, system_prompt, messages, mcp_tools):
+        seen_groq_messages.extend(messages)
+        yield {"type": "token", "text": "Recovered multi-tool turn."}
+        yield {
+            "type": "step_done",
+            "text": "Recovered multi-tool turn.",
+            "tool_calls": [],
+            "assistant_message": {"role": "assistant", "content": "Recovered multi-tool turn."},
+            "input_tokens": 15,
+            "output_tokens": 5,
+        }
+
+    monkeypatch.setattr(gs, "_gemini_step", multi_tool_then_fail_gemini)
+    monkeypatch.setattr(gs, "_groq_step", inspect_groq)
+    r_multi = client.post(
+        "/api/chat",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"message": "find veg food", "session_id": "fb-multi"},
+    )
+    assert r_multi.status_code == 200
+    assert "Recovered multi-tool turn." in r_multi.text
+
+    assistant_tc_msg = next(m for m in seen_groq_messages if m.get("role") == "assistant" and m.get("tool_calls"))
+    expected_ids = [tc["id"] for tc in assistant_tc_msg["tool_calls"]]
+    actual_tool_ids = [m["tool_call_id"] for m in seen_groq_messages if m.get("role") == "tool"]
+    assert expected_ids == ["call_0", "call_1"]
+    assert actual_tool_ids == expected_ids

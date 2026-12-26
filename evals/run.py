@@ -51,10 +51,12 @@ def _free_port() -> int:
 
 
 def _consume_sse(resp: httpx.Response) -> dict:
-    """Parse SSE stream from /api/chat into final text, tool_calls, usage, and error."""
+    """Parse SSE stream from /api/chat into final text, tool_calls, usage, model, and error."""
     tool_calls: list[dict] = []
     usage = {"input_tokens": 0, "output_tokens": 0}
     text = ""
+    provider = None
+    model = None
     error_msg: str | None = None
     event_name = "message"
     data_lines: list[str] = []
@@ -71,6 +73,8 @@ def _consume_sse(resp: httpx.Response) -> dict:
                     text = payload.get("text", text)
                     tool_calls = payload.get("tool_calls", tool_calls)
                     usage = payload.get("usage", usage)
+                    provider = payload.get("provider", provider)
+                    model = payload.get("model", model)
                 elif event_name == "tool_result":
                     tool_calls.append(payload)
                 elif event_name == "error":
@@ -84,7 +88,14 @@ def _consume_sse(resp: httpx.Response) -> dict:
         elif line.startswith("data:"):
             data_lines.append(line[5:].strip())
 
-    return {"text": text, "tool_calls": tool_calls, "usage": usage, "error": error_msg}
+    return {
+        "text": text,
+        "tool_calls": tool_calls,
+        "usage": usage,
+        "provider": provider,
+        "model": model,
+        "error": error_msg,
+    }
 
 
 def run_evals(base_url: str | None, limit: int, delay_s: float) -> int:
@@ -173,6 +184,8 @@ def run_evals(base_url: str | None, limit: int, delay_s: float) -> int:
                     {
                         "intent": intent,
                         "user_id": user_id,
+                        "provider_used": chat_out.get("provider"),
+                        "model_used": chat_out.get("model"),
                         "assistant_text": chat_out["text"],
                         "tool_calls": chat_out["tool_calls"],
                         "error": chat_out["error"],
@@ -180,8 +193,9 @@ def run_evals(base_url: str | None, limit: int, delay_s: float) -> int:
                     }
                 )
                 status = "PASS" if res.passed else "FAIL"
+                model_tag = chat_out.get("model") or settings.llm_model
                 print(
-                    f"[{idx}/{len(intents)}] Intent #{res.intent_id} {status} | "
+                    f"[{idx}/{len(intents)}] Intent #{res.intent_id} {status} ({model_tag}) | "
                     f"tools={res.tool_calls_count} | {res.latency_ms:.0f}ms | "
                     f"violations={res.constraint_violations}",
                     flush=True,
@@ -211,10 +225,17 @@ def run_evals(base_url: str | None, limit: int, delay_s: float) -> int:
     total_out = sum(r.output_tokens for r in results)
     cost_usd = _estimate_cost_usd(settings.llm_model, total_in, total_out)
 
+    model_counts: dict[str, int] = {}
+    for row in traces:
+        m = row.get("model_used")
+        if m:
+            model_counts[m] = model_counts.get(m, 0) + 1
+
     summary = {
         "timestamp_utc": ts,
         "provider": settings.llm_provider,
         "model": settings.llm_model,
+        "models_used": model_counts,
         "total_intents": n,
         "passed": passed_n,
         "task_success_rate": round(passed_n / n, 4) if n else 0.0,
