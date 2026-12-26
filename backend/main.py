@@ -6,6 +6,7 @@ from fastapi.responses import JSONResponse
 
 from backend.config import get_settings
 from backend.routers.auth import router as auth_router
+from backend.routers.commerce import router as commerce_router
 from backend.services import ServiceError
 
 
@@ -33,6 +34,7 @@ def create_app() -> FastAPI:
         return {"status": "ok"}
 
     app.include_router(auth_router)
+    app.include_router(commerce_router)
     return app
 
 

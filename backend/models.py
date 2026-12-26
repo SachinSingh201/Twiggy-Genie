@@ -149,6 +149,7 @@ class OrderConfirmation(Base):
     cart_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     total_amount: Mapped[int] = mapped_column(Integer, nullable=False)
     requires_high_value_confirm: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    high_value_challenged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     high_value_confirmed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
